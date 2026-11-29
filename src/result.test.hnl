@@ -9,3 +9,67 @@ test_result_ok_value := assert match result.ok(42) { ok(v): v, _: null } == 42
 test_result_err_tag := assert match result.err("bad") { err(_): true, _: false }
 
 test_result_err_value := assert match result.err("bad") { err(e): e, _: null } == "bad"
+
+-- predicates ---------------------------------------------------------------------
+
+test_is_ok_ok := assert result.is_ok(result.ok(1)) == true
+
+test_is_ok_err := assert result.is_ok(result.err("e")) == false
+
+test_is_err_ok := assert result.is_err(result.ok(1)) == false
+
+test_is_err_err := assert result.is_err(result.err("e")) == true
+
+-- transforms ---------------------------------------------------------------------
+
+double := (x) ~> x * 2
+
+test_map_ok := assert match result.map(result.ok(21), double) { ok(v): v, _: null } == 42
+
+test_map_err := assert match result.map(result.err("e"), double) { err(e): e, _: null } == "e"
+
+shout := (e) ~> e + "!"
+
+test_map_err_ok := assert match result.map_err(result.ok(1), shout) { ok(v): v, _: null } == 1
+
+test_map_err_err := assert match result.map_err(result.err("e"), shout) { err(e): e, _: null } == "e!"
+
+half := (x) ~> if x == 0 { result.err("div0") } else { result.ok(x - 4) }
+
+test_and_then_ok := assert match result.and_then(result.ok(8), half) { ok(v): v, _: null } == 4
+
+test_and_then_short_circuits := assert match result.and_then(result.err("stop"), half) { err(e): e, _: null } == "stop"
+
+test_or_else_recovers := assert match result.or_else(result.err("e"), (e) ~> result.ok("fixed")) { ok(v): v, _: null } == "fixed"
+
+test_or_else_passthrough := assert match result.or_else(result.ok(7), (e) ~> result.ok("fixed")) { ok(v): v, _: null } == 7
+
+-- extraction ---------------------------------------------------------------------
+
+test_unwrap_ok := assert result.unwrap(result.ok(9)) == 9
+
+test_or_raise_ok := assert result.or_raise(result.ok(9)) == 9
+
+test_unwrap_or := assert result.unwrap_or(result.ok(9), 0) == 9
+
+test_unwrap_or_default := assert result.unwrap_or(result.err("e"), 0) == 0
+
+test_unwrap_or_else_ok := assert result.unwrap_or_else(result.ok(9), (e) ~> 0) == 9
+
+test_unwrap_or_else_err := assert result.unwrap_or_else(result.err("e"), (e) ~> 3) == 3
+
+-- interop ------------------------------------------------------------------------
+
+--- Legacy `ffi.load`/`ffi.sym` tag shape -> canonical `__ctor__` record.
+--- `__tag__` is a reserved object key (ADR-0055), so the tag record
+--- cannot be literal-minted; `ffi.load("libc.so.6")` produces the real
+--- `{"__tag__": "ok", "value": …}` shape on Linux.
+libc_res := ffi.load("libc.so.6")
+
+test_from_tag_ok := assert match result.from_tag(libc_res) { ok(_): true, _: false }
+
+test_from_tag_err := assert match result.from_tag(ffi.load("/nonexistent/lib-result-probe.so")) { err(_): true, _: false }
+
+test_from_tag_idempotent := assert match result.from_tag(result.ok(5)) { ok(v): v == 5, _: false }
+
+test_from_tag_non_result := assert match result.from_tag(42) { err(e): true, _: false }

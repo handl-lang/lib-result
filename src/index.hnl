@@ -47,3 +47,109 @@ export err := (error) ~> do {
     "value": error,
     "type": { "__former__": sym.seeded("data.Result"), "indices": [null, null] } }
 }
+
+-- Combinators below destructure via `is_ok`/`is_err` + a `pay`
+-- payload accessor rather than `match … { ok(v): … }`: the
+-- typechecker only binds ctor-pattern variables when the scrutinee's
+-- ctor type is statically known, and a combinator's `r` is opaque.
+-- `pay` coerces through a trivial `while` so the checker sees
+-- `type.unknown` (the same trick lib-json-handl uses for `e.msg` —
+-- field access on a pinned param type fails `record_field_type`).
+-- Field access also makes the combinators encoding-agnostic — they
+-- work on the canonical `__ctor__` record AND on the legacy
+-- `{"__tag__": "ok"|"err", "value": …}` shape `ffi.load`/`ffi.sym`
+-- still mint (P-014 §3).
+
+--- The `"value"` payload field of an ok/err record (either encoding).
+pay := (r) ~> do {
+  ru := while { d: null } { (q) ~> { out: r } }
+  ru.value
+}
+
+-- predicates ---------------------------------------------------------------------
+
+--- Whether `r` is an `ok` result.
+--- @param {r} - a `Result<T, E>` value
+--- @returns {bool}
+export is_ok := (r) ~> match r { ok(_): true, _: false }
+
+--- Whether `r` is an `err` result.
+--- @param {r} - a `Result<T, E>` value
+--- @returns {bool}
+export is_err := (r) ~> match r { err(_): true, _: false }
+
+-- transforms ---------------------------------------------------------------------
+
+--- Map the success value of a `Result`.
+--- @param {r} - a `Result<T, E>` value
+--- @param {f} - `T ~> U`, applied to the `ok` payload
+--- @returns {Result<U, E>}
+export map := (r, f) ~> if is_ok(r) { ok(f(pay(r))) } else { r }
+
+--- Map the error payload of a `Result`.
+--- @param {r} - a `Result<T, E>` value
+--- @param {f} - `E ~> F`, applied to the `err` payload
+--- @returns {Result<T, F>}
+export map_err := (r, f) ~> if is_err(r) { err(f(pay(r))) } else { r }
+
+--- Chain a fallible computation: `and_then(r, f)` is `f(v)` when `r`
+--- is `ok(v)` and the `err` unchanged otherwise. The Handl `?`.
+--- @param {r} - a `Result<T, E>` value
+--- @param {f} - `T ~> Result<U, E>`
+--- @returns {Result<U, E>}
+export and_then := (r, f) ~> if is_ok(r) { f(pay(r)) } else { r }
+
+--- Recover from an `err` with another `Result`: `or_else(r, f)` is
+--- `f(e)` when `r` is `err(e)` and the `ok` unchanged otherwise.
+--- @param {r} - a `Result<T, E>` value
+--- @param {f} - `E ~> Result<T, F>`
+--- @returns {Result<T, F>}
+export or_else := (r, f) ~> if is_err(r) { f(pay(r)) } else { r }
+
+-- extraction ---------------------------------------------------------------------
+
+--- Unwrap the success value, raising the error payload on `err` —
+--- the `?`-equivalent boundary for callers that have decided the
+--- failure is a defect.
+--- @param {r} - a `Result<T, E>` value
+--- @returns {T}
+export unwrap := (r) ~> if is_ok(r) { pay(r) } else { error.raise(pay(r)) }
+
+--- Alias of `unwrap` named for the `*-c` toolkit convention
+--- (`or_raise` in lib-unicode-c/lib-intl-c): unwrap or raise the
+--- error payload.
+--- @param {r} - a `Result<T, E>` value
+--- @returns {T}
+export or_raise := unwrap
+
+--- Unwrap the success value or return `default` on `err`.
+--- @param {r} - a `Result<T, E>` value
+--- @param {default} - the fallback value
+--- @returns {T}
+export unwrap_or := (r, default) ~> if is_ok(r) { pay(r) } else { default }
+
+--- Unwrap the success value or compute the fallback from the error
+--- payload on `err`.
+--- @param {r} - a `Result<T, E>` value
+--- @param {f} - `E ~> T`, the fallback computation
+--- @returns {T}
+export unwrap_or_else := (r, f) ~> if is_ok(r) { pay(r) } else { f(pay(r)) }
+
+-- interop ------------------------------------------------------------------------
+
+--- Convert a legacy `{"__tag__": "ok"|"err", "value": …}` record — the
+--- encoding `ffi.load`/`ffi.sym` still mint (P-014 §3) — into the
+--- canonical `__ctor__` Result. Idempotent on canonical inputs (an
+--- `ok`/`err` record round-trips to an equal record); any other value
+--- becomes `err("result.from_tag: not an ok/err record")`.
+--- @param {r} - an ok/err record in either encoding
+--- @returns {Result<T, E>}
+export from_tag := (r) ~> if is_ok(r) {
+  ok(pay(r))
+} else {
+  if is_err(r) {
+    err(pay(r))
+  } else {
+    err("result.from_tag: not an ok/err record")
+  }
+}
